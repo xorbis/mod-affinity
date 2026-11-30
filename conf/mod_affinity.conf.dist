@@ -65,3 +65,25 @@ Affinity.RandomBots = 0
 #
 
 Affinity.RerollCosts = "50,100,250"
+
+#
+#    Affinity.ChoiceLevel
+#        Description: From this level the paid rerolls are replaced by a choice: the character
+#                     picks any affinity of its class it has learned (a list in the spellbook), as
+#                     often as it likes for Affinity.ChoiceCost each time and out of combat, one for
+#                     each specialization (dual spec).
+#                     The affinity it had becomes the first specialization's and the second one
+#                     starts with the same. A reroll still waiting for take/keep is refunded.
+#                     0 = never, rerolls only.
+#        Default:     70
+#
+
+Affinity.ChoiceLevel = 70
+
+#
+#    Affinity.ChoiceCost
+#        Description: Price in gold of every pick from the list (Affinity.ChoiceLevel). 0 = free.
+#        Default:     500
+#
+
+Affinity.ChoiceCost = 500

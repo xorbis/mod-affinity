@@ -165,6 +165,49 @@ POOL = [
     (127, 11, (0x800, 0, 0), [DAMAGE], 6807, [], 'damage doubled'),                                # Maul
     (128, 11, (0, 0x100000, 0), [DAMAGE], 779, [], 'damage doubled'),                              # Swipe (Bear)
     (129, 11, (0, 0x1000, 0), [ALL_EFFECTS], 29166, [], 'mana returned doubled'),                  # Innervate
+    # Added 2026-11-30 with the level-70 choice: the remaining trainable skills up to 70, Burning Crusade's included.
+    # Left out on purpose: doublings that break the game (Evasion, Divine Protection, Anti-Magic Shell,
+    # Icebound Fortitude, Aspect of the Viper's damage penalty), Bloodlust/Heroism (too strong, the
+    # user's call), seals and judgements, skills whose
+    # effect sits in a spell with no family bits (Intercept's damage, Pounce's bleed), and bits shared
+    # with another player skill (Mongoose Bite's with every Raptor Strike, Concentration Aura's with
+    # Aura Mastery). Lifebloom's bloom is scripted from Lifebloom itself, so it follows the mod.
+    (130, 1, (0x8000000, 0, 0), [DAMAGE], 694, [], 'damage doubled'),                              # Mocking Blow
+    (131, 1, (0x20000, 0, 0), [ALL_EFFECTS], 1160, [], 'attack power reduction doubled'),          # Demoralizing Shout
+    (132, 2, (0, 0x2000, 0), [ALL_EFFECTS], 31884, [], 'damage and healing bonus doubled'),        # Avenging Wrath
+    (133, 3, (0x20, 0, 0), [ALL_EFFECTS], 3045, [], 'haste doubled'),                              # Rapid Fire
+    (134, 3, (0, 0x400000, 0), [ALL_EFFECTS], 20043, [], 'nature resistance doubled'),             # Aspect of the Wild
+    (135, 3, (0x80000, 0, 0), [ALL_EFFECTS], 13163, [], 'dodge chance doubled'),                   # Aspect of the Monkey
+    (136, 4, (0, 0x8, 0), [DAMAGE], 32645, [], 'damage doubled'),                                  # Envenom
+    (137, 4, (0, 0x1, 0), [DAMAGE], 26679, [], 'damage doubled'),                                  # Deadly Throw
+    (138, 4, (0x80000, 0, 0), [ALL_EFFECTS], 8647, [], 'armor reduction doubled'),                 # Expose Armor
+    (139, 5, (0x40000, 0, 0), [DAMAGE], 2050, [], 'healing doubled'),                              # Lesser Heal
+    (140, 5, (0x400, 0, 0), [DAMAGE], 2054, [], 'healing doubled'),                                # Heal
+    (141, 5, (0, 0x2, 0), [DAMAGE], 32379, [], 'damage doubled'),                                  # Shadow Word: Death
+    (142, 5, (0, 0x4, 0), [DAMAGE], 32546, [], 'healing doubled'),                                 # Binding Heal
+    (143, 5, (0, 0x20, 0), [DAMAGE], 33076, [], 'healing doubled'),                                # Prayer of Mending (heal 33110)
+    (144, 6, (0, 0x20000, 0), [DAMAGE], 49020, [], 'damage doubled'),                              # Obliterate
+    (145, 7, (0, 0x100, 0), [ALL_EFFECTS], 3738, [], 'spell haste doubled'),                       # Wrath of Air Totem (aura 2895)
+    (146, 7, (0, 0x200000, 0), [ALL_EFFECTS], 8512, [], 'melee haste doubled'),                    # Windfury Totem (aura 8515)
+    (147, 7, (0x200000, 0, 0), [DAMAGE], 8024, [], 'fire damage doubled'),                         # Flametongue Weapon (attack 10444)
+    (148, 7, (0x1000000, 0, 0), [DAMAGE], 8033, [], 'frost damage doubled'),                       # Frostbrand Weapon (attack 8034)
+    (149, 8, (0x20000000, 0, 0), [DAMAGE], 30451, [], 'damage doubled'),                           # Arcane Blast
+    (150, 8, (0x20000, 0, 0), [DAMAGE], 30455, [], 'damage doubled'),                              # Ice Lance
+    (151, 8, (0x40000, 0, 0), [ALL_EFFECTS], 30482, [], 'crit from spirit doubled'),               # Molten Armor
+    (152, 8, (0x4000000, 0, 0), [ALL_EFFECTS], 12051, [], 'mana regained doubled'),                # Evocation
+    (153, 9, (0, 0x40, 0), [DAMAGE], 29722, [], 'damage doubled'),                                 # Incinerate
+    (154, 9, (0, 0x10, 0), [DAMAGE, DOT], 27243, [], 'damage doubled'),                            # Seed of Corruption (explosion 27285)
+    (155, 9, (0, 0x20000000, 0), [ALL_EFFECTS], 28176, [], 'spell power and health regeneration doubled'),  # Fel Armor
+    (156, 9, (0x4000, 0, 0), [DOT], 1120, [], 'damage doubled'),                                   # Drain Soul
+    (157, 9, (0x8000, 0, 0), [ALL_EFFECTS], 702, [], 'attack power reduction doubled'),            # Curse of Weakness
+    (158, 9, (0, 0x200, 0), [ALL_EFFECTS], 1490, [], 'resistance and damage taken effects doubled'),  # Curse of the Elements
+    (159, 11, (0, 0x10, 0), [DAMAGE, DOT], 33763, [], 'healing doubled'),                          # Lifebloom (bloom scripted from it)
+    (160, 11, (0, 0x100, 0), [DAMAGE, DOT], 33745, [], 'damage doubled'),                          # Lacerate
+    (161, 11, (0x800000, 0, 0), [DAMAGE], 22568, [], 'damage doubled'),                            # Ferocious Bite
+    (162, 11, (0, 0x80, 0), [DAMAGE], 22570, [], 'damage doubled'),                                # Maim
+    (163, 11, (0x8, 0, 0), [ALL_EFFECTS], 99, [], 'attack power reduction doubled'),               # Demoralizing Roar
+    (164, 11, (0, 0, 0x800), [ALL_EFFECTS], 5217, [], 'damage bonus doubled'),                     # Tiger's Fury
+    (165, 11, (0x400, 0, 0), [ALL_EFFECTS], 770, [16857], 'armor reduction doubled'),              # Faerie Fire (+Feral)
 ]
 
 # Spell.dbc 3.3.5a: 234 columns; the spell_dbc table has the same columns in the same order.

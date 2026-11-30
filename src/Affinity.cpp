@@ -14,6 +14,12 @@
 // A character can pay to reroll a few times (Affinity.RerollCosts): the gold buys an offer, a
 // different skill of the pool, and the character then takes it or keeps the one it has. The offer
 // is stored with the affinity, so a logout or a crash before the choice does not lose it.
+//
+// From Affinity.ChoiceLevel (70) the rerolls give way to a choice: the character picks any affinity
+// of its class it has learned, as often as it likes for Affinity.ChoiceCost each time, one for each
+// specialization (dual
+// spec). The affinity it had becomes the first specialization's, and the second one starts with the
+// same until it is changed. Below that level both specializations share the affinity.
 
 #include "Chat.h"
 #include "CommandScript.h"
@@ -55,6 +61,8 @@ namespace
         ANNOUNCE_GUILD,
         RANDOM_BOTS,
         REROLL_COSTS,
+        CHOICE_LEVEL,
+        CHOICE_COST,
 
         NUM_CONFIGS
     };
@@ -73,6 +81,9 @@ namespace
             SetConfigValue<bool>(AffinityConfig::ANNOUNCE_GUILD, "Affinity.AnnounceGuild", true);
             SetConfigValue<bool>(AffinityConfig::RANDOM_BOTS, "Affinity.RandomBots", false);
             SetConfigValue<std::string>(AffinityConfig::REROLL_COSTS, "Affinity.RerollCosts", "50,100,250");
+            SetConfigValue<uint32>(AffinityConfig::CHOICE_LEVEL, "Affinity.ChoiceLevel", 70,
+                Reloadable::Yes, [](uint32 const& value) { return value <= 80; }, "0-80");
+            SetConfigValue<uint32>(AffinityConfig::CHOICE_COST, "Affinity.ChoiceCost", 500);
         }
     };
 
@@ -108,9 +119,12 @@ namespace
     std::vector<PoolEntry> pool;
 
     // The character's row of character_affinity, read at login. 0 = none yet / no offer pending.
+    // poolId2 is the second specialization's, 0 until the character reaches the choice level (both
+    // specializations use poolId until then).
     struct AffinityData : public DataMap::Base
     {
         uint32 poolId = 0;
+        uint32 poolId2 = 0;
         uint32 rerolls = 0;     // paid rerolls used
         uint32 offerId = 0;     // the reroll waiting for "take" or "keep"
     };
@@ -130,9 +144,39 @@ namespace
         return nullptr;
     }
 
+    // The second specialization has its own affinity once it was split off at the choice level.
+    bool UsesSecondSlot(Player* player)
+    {
+        return Data(player).poolId2 && player->GetActiveSpec() == 1;
+    }
+
+    // The affinity of the active specialization.
     PoolEntry const* Current(Player* player)
     {
-        return Find(Data(player).poolId);
+        AffinityData const& data = Data(player);
+        return Find(UsesSecondSlot(player) ? data.poolId2 : data.poolId);
+    }
+
+    // The affinity of the other specialization, nullptr while both share one.
+    PoolEntry const* OtherSpec(Player* player)
+    {
+        AffinityData const& data = Data(player);
+        if (!data.poolId2)
+            return nullptr;
+        return Find(player->GetActiveSpec() == 1 ? data.poolId : data.poolId2);
+    }
+
+    // The list instead of rerolls from Affinity.ChoiceLevel; 0 turns it off.
+    bool CanChoose(Player const* player)
+    {
+        uint32 level = settings.GetConfigValue<uint32>(AffinityConfig::CHOICE_LEVEL);
+        return level && player->GetLevel() >= level;
+    }
+
+    // Copper for one pick from the list.
+    uint32 ChoiceCost()
+    {
+        return settings.GetConfigValue<uint32>(AffinityConfig::CHOICE_COST) * GOLD;
     }
 
     PoolEntry const* Offer(Player* player)
@@ -247,6 +291,39 @@ namespace
         return best;
     }
 
+    // The entry's main skill or one of its extras (Heroism is the Alliance's Bloodlust).
+    bool Knows(Player const* player, PoolEntry const& entry)
+    {
+        if (KnowsLine(player, entry.spellId))
+            return true;
+        for (uint32 spellId : entry.extraSpells)
+            if (KnowsLine(player, spellId))
+                return true;
+        return false;
+    }
+
+    // The rank to show and link: of the main skill, or of the first extra known when the main one
+    // is not (an Alliance shaman sees Heroism, not Bloodlust).
+    uint32 ShownRank(Player const* player, PoolEntry const& entry)
+    {
+        if (!KnowsLine(player, entry.spellId))
+            for (uint32 spellId : entry.extraSpells)
+                if (KnowsLine(player, spellId))
+                    return KnownRank(player, spellId);
+        return KnownRank(player, entry.spellId);
+    }
+
+    // Whether a spell chain (its first rank) is one of the entry's skills.
+    bool Covers(PoolEntry const& entry, uint32 firstSpell)
+    {
+        if (firstSpell == sSpellMgr->GetFirstSpellInChain(entry.spellId))
+            return true;
+        for (uint32 spellId : entry.extraSpells)
+            if (firstSpell == sSpellMgr->GetFirstSpellInChain(spellId))
+                return true;
+        return false;
+    }
+
     void Apply(Player* player, PoolEntry const& entry)
     {
         if (!player->HasAura(entry.auraId))
@@ -266,16 +343,39 @@ namespace
         player->SendDirectMessage(&data);
     }
 
-    // "AFFINITY;NEW|CUR|SWAP;<pool id>;<spell id>;<text>;<skill names>;<rerolls left>;<next reroll
-    // cost, copper>;<passive id>;<passive name>" or "AFFINITY;NONE". NEW is the discovery, SWAP a
-    // reroll taken, CUR the state. The passive's id and exact name make the addon's chat link: the
-    // server only lets a spell link through when its text is the spell's own name.
+    // "AFFINITY;NEW|CUR|SWAP|CHOSE;<pool id>;<spell id>;<text>;<skill names>;<rerolls left>;<next
+    // reroll cost, copper>;<passive id>;<passive name>;<choice 0|1>;<active spec 1|2>;<specs
+    // count>;<other spec's spell id, 0 = shares this one>;<other spec's text>;<choice cost, copper>" or
+    // "AFFINITY;NONE". NEW is the discovery, SWAP a reroll taken, CHOSE a pick from the list, CUR the
+    // state. The passive's
+    // id and exact name make the addon's chat link: the server only lets a spell link through when
+    // its text is the spell's own name.
     void SendToAddon(Player* player, PoolEntry const* entry, char const* state)
     {
-        SendAddonMessage(player, entry
-            ? Acore::StringFormat("AFFINITY;{};{};{};{};{};{};{};{};{}", state, entry->id, KnownRank(player, entry->spellId), entry->text, CoveredNames(*entry), RerollsLeft(player), NextRerollCost(player),
-                entry->auraId, SpellName(entry->auraId))
-            : std::string("AFFINITY;NONE"));
+        if (!entry)
+        {
+            SendAddonMessage(player, "AFFINITY;NONE");
+            return;
+        }
+        PoolEntry const* other = OtherSpec(player);
+        SendAddonMessage(player, Acore::StringFormat("AFFINITY;{};{};{};{};{};{};{};{};{};{};{};{};{};{};{}", state, entry->id,
+            ShownRank(player, *entry), entry->text, CoveredNames(*entry), RerollsLeft(player), NextRerollCost(player),
+            entry->auraId, SpellName(entry->auraId), CanChoose(player) ? 1 : 0, player->GetActiveSpec() + 1, player->GetSpecsCount(),
+            other ? ShownRank(player, *other) : 0, other ? other->text : "", ChoiceCost()));
+    }
+
+    // The affinities the character can choose from: "AFFINITY;OPT;<pool id>;<spell id>;<learned
+    // 0|1>;<text>" per entry of its class, then "AFFINITY;OPTEND". One message each keeps every
+    // line well under the chat length limit.
+    void SendChoices(Player* player)
+    {
+        if (!CanChoose(player))
+            return;
+        for (PoolEntry const& entry : pool)
+            if (entry.weight && entry.classId == player->getClass())
+                SendAddonMessage(player, Acore::StringFormat("AFFINITY;OPT;{};{};{};{}", entry.id, ShownRank(player, entry),
+                    Knows(player, entry) ? 1 : 0, entry.text));
+        SendAddonMessage(player, "AFFINITY;OPTEND");
     }
 
     // "AFFINITY;INFO;<passive id>;<spell id>;<text>": what a linked affinity does, for the tooltip of
@@ -296,7 +396,7 @@ namespace
     // "AFFINITY;OFFER;<pool id>;<spell id>;<text>;<skill names>": a paid reroll waiting for a choice.
     void SendOffer(Player* player, PoolEntry const& entry)
     {
-        SendAddonMessage(player, Acore::StringFormat("AFFINITY;OFFER;{};{};{};{}", entry.id, KnownRank(player, entry.spellId), entry.text, CoveredNames(entry)));
+        SendAddonMessage(player, Acore::StringFormat("AFFINITY;OFFER;{};{};{};{}", entry.id, ShownRank(player, entry), entry.text, CoveredNames(entry)));
     }
 
     // "AFFINITY;ERR;<reason>": a reroll request refused, the reason in plain words.
@@ -305,9 +405,11 @@ namespace
         SendAddonMessage(player, "AFFINITY;ERR;" + reason);
     }
 
-    // The state at login and on the addon's request: the affinity, then the pending offer if any.
+    // The state at login and on the addon's request: the choice list, the affinity, then the
+    // pending offer if any.
     void SendState(Player* player)
     {
+        SendChoices(player);
         SendToAddon(player, Current(player), "CUR");
         if (PoolEntry const* offer = Offer(player))
             SendOffer(player, *offer);
@@ -340,18 +442,50 @@ namespace
     void Announce(Player* player, PoolEntry const& entry)
     {
         Broadcast(player, Acore::StringFormat("{} has reached level {} and discovered {} affinity for {}.",
-            player->GetName(), player->GetLevel(), Possessive(player), SpellLink(KnownRank(player, entry.spellId))));
+            player->GetName(), player->GetLevel(), Possessive(player), SpellLink(ShownRank(player, entry))));
     }
 
-    // Keeps the reroll count; a new affinity always clears the offer.
+    // The active specialization's affinity; keeps the reroll count, a new affinity always clears
+    // the offer.
     void Save(Player* player, PoolEntry const& entry)
     {
         AffinityData& data = Data(player);
-        data.poolId = entry.id;
+        (UsesSecondSlot(player) ? data.poolId2 : data.poolId) = entry.id;
         data.offerId = 0;
-        CharacterDatabase.Execute("INSERT INTO `character_affinity` (`guid`, `pool_id`, `discovered_at`) VALUES ({}, {}, {}) "
-            "ON DUPLICATE KEY UPDATE `pool_id` = VALUES(`pool_id`), `discovered_at` = VALUES(`discovered_at`), `offer_id` = 0",
-            player->GetGUID().GetCounter(), entry.id, GameTime::GetGameTime().count());
+        CharacterDatabase.Execute("INSERT INTO `character_affinity` (`guid`, `pool_id`, `pool_id_2`, `discovered_at`) VALUES ({}, {}, {}, {}) "
+            "ON DUPLICATE KEY UPDATE `pool_id` = VALUES(`pool_id`), `pool_id_2` = VALUES(`pool_id_2`), `discovered_at` = VALUES(`discovered_at`), `offer_id` = 0",
+            player->GetGUID().GetCounter(), data.poolId, data.poolId2, GameTime::GetGameTime().count());
+    }
+
+    // At the choice level the affinity becomes the first specialization's and the second one starts
+    // with a copy. A reroll still waiting for take/keep is refunded: the list offers it for free now.
+    // Returns whether anything changed.
+    bool Split(Player* player)
+    {
+        AffinityData& data = Data(player);
+        if (!CanChoose(player) || !data.poolId || data.poolId2)
+            return false;
+
+        data.poolId2 = data.poolId;
+        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+        if (data.offerId)
+        {
+            data.offerId = 0;
+            if (data.rerolls && data.rerolls <= rerollCosts.size())
+            {
+                uint32 refund = rerollCosts[data.rerolls - 1];
+                player->ModifyMoney(int32(refund));
+                player->SaveGoldToDB(trans);
+                ChatHandler(player->GetSession()).PSendSysMessage("Your waiting affinity reroll was refunded ({}): you now choose your affinity from a list.", GoldText(refund));
+            }
+            if (data.rerolls)
+                --data.rerolls;
+        }
+        trans->Append(Acore::StringFormat("UPDATE `character_affinity` SET `pool_id_2` = {}, `offer_id` = 0, `rerolls` = {} WHERE `guid` = {}",
+            data.poolId2, data.rerolls, player->GetGUID().GetCounter()).c_str());
+        CharacterDatabase.CommitTransaction(trans);
+        LOG_INFO("module", "mod-affinity: {} reached the choice level, affinity {} copied to the second specialization", player->GetName(), data.poolId);
+        return true;
     }
 
     // A random eligible entry other than the current affinity: the class's pool, narrowed to the
@@ -363,7 +497,7 @@ namespace
         std::vector<PoolEntry const*> candidates;
         uint32 total = 0;
         for (PoolEntry const& candidate : pool)
-            if (candidate.weight && &candidate != current && candidate.classId == player->getClass() && KnowsLine(player, candidate.spellId))
+            if (candidate.weight && &candidate != current && candidate.classId == player->getClass() && Knows(player, candidate))
             {
                 candidates.push_back(&candidate);
                 total += candidate.weight;
@@ -414,6 +548,8 @@ namespace
         PoolEntry const* current = Current(player);
         if (!current)
             return "you have no affinity to reroll yet.";
+        if (CanChoose(player))
+            return "you choose your affinity from a list now: click Affinity in your spellbook.";
         if (Offer(player))
             return "a reroll is already waiting for your choice.";
         if (!RerollsLeft(player))
@@ -456,7 +592,7 @@ namespace
             return "not in combat.";
 
         Broadcast(player, Acore::StringFormat("{} rerolled {} affinity and traded {} for {}.",
-            player->GetName(), Possessive(player), SpellLink(KnownRank(player, current->spellId)), SpellLink(KnownRank(player, offer->spellId))));
+            player->GetName(), Possessive(player), SpellLink(ShownRank(player, *current)), SpellLink(ShownRank(player, *offer))));
         Grant(player, offer, false, "SWAP");
         return "";
     }
@@ -470,11 +606,51 @@ namespace
             return "no reroll is waiting for your choice.";
 
         Broadcast(player, Acore::StringFormat("{} rerolled {} affinity, was offered {} and kept {}.",
-            player->GetName(), Possessive(player), SpellLink(KnownRank(player, offer->spellId)), SpellLink(KnownRank(player, current->spellId))));
+            player->GetName(), Possessive(player), SpellLink(ShownRank(player, *offer)), SpellLink(ShownRank(player, *current))));
         Data(player).offerId = 0;
         CharacterDatabase.Execute("UPDATE `character_affinity` SET `offer_id` = 0 WHERE `guid` = {}", player->GetGUID().GetCounter());
         SendToAddon(player, current, "CUR");
         LOG_INFO("module", "mod-affinity: {} kept affinity {} over offer {}", player->GetName(), current->id, offer->id);
+        return "";
+    }
+
+    // A pick from the list for the active specialization: Affinity.ChoiceCost each time, as often as
+    // the character likes, not announced.
+    std::string Choose(Player* player, uint32 poolId)
+    {
+        PoolEntry const* current = Current(player);
+        if (!CanChoose(player))
+            return Acore::StringFormat("you choose your affinity from a list from level {}.", settings.GetConfigValue<uint32>(AffinityConfig::CHOICE_LEVEL));
+        if (!current || !Eligible(player))
+            return "you have no affinity yet.";
+
+        PoolEntry const* entry = Find(poolId);
+        if (!entry || !entry->weight || entry->classId != player->getClass())
+            return "that is not an affinity of your class.";
+        if (!Knows(player, *entry))
+            return Acore::StringFormat("you have not learned {} yet.", SpellName(entry->spellId));
+        if (player->IsInCombat())
+            return "not in combat.";
+        if (entry == current)
+        {
+            SendToAddon(player, current, "CUR");
+            return "";
+        }
+
+        uint32 cost = ChoiceCost();
+        if (!player->HasEnoughMoney(cost))
+            return Acore::StringFormat("changing your affinity costs {}.", GoldText(cost));
+        if (cost)
+        {
+            player->ModifyMoney(-int32(cost));
+            CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+            player->SaveGoldToDB(trans);
+            CharacterDatabase.CommitTransaction(trans);
+        }
+
+        LOG_INFO("module", "mod-affinity: {} paid {} to change affinity {} ({}) for {} ({}), specialization {}", player->GetName(), GoldText(cost),
+            current->id, SpellName(current->spellId), entry->id, SpellName(entry->spellId), player->GetActiveSpec() + 1);
+        Grant(player, entry, false, "CHOSE");
         return "";
     }
 
@@ -504,18 +680,28 @@ namespace
     class AffinityPlayer : public PlayerScript
     {
     public:
-        AffinityPlayer() : PlayerScript("AffinityPlayer", { PLAYERHOOK_ON_LOGIN, PLAYERHOOK_ON_LEVEL_CHANGED, PLAYERHOOK_ON_LEARN_SPELL, PLAYERHOOK_ON_UPDATE_ZONE, PLAYERHOOK_ON_DELETE_FROM_DB, PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT }) { }
+        AffinityPlayer() : PlayerScript("AffinityPlayer", { PLAYERHOOK_ON_LOGIN, PLAYERHOOK_ON_LEVEL_CHANGED, PLAYERHOOK_ON_LEARN_SPELL, PLAYERHOOK_ON_UPDATE_ZONE,
+            PLAYERHOOK_ON_AFTER_SPEC_SLOT_CHANGED, PLAYERHOOK_ON_DELETE_FROM_DB, PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT }) { }
 
         // The passive is not saved with the character's auras: put it back, or roll for a character
         // that was already past the level when the module arrived.
         void OnPlayerLogin(Player* player) override
         {
             AffinityData& data = Data(player);
-            if (QueryResult result = CharacterDatabase.Query("SELECT `pool_id`, `rerolls`, `offer_id` FROM `character_affinity` WHERE `guid` = {}", player->GetGUID().GetCounter()))
+            if (QueryResult result = CharacterDatabase.Query("SELECT `pool_id`, `rerolls`, `offer_id`, `pool_id_2` FROM `character_affinity` WHERE `guid` = {}", player->GetGUID().GetCounter()))
             {
                 data.poolId = (*result)[0].Get<uint32>();
                 data.rerolls = (*result)[1].Get<uint8>();
                 data.offerId = (*result)[2].Get<uint32>();
+                data.poolId2 = (*result)[3].Get<uint32>();
+            }
+
+            // A second specialization's affinity the pool no longer has: back to sharing the first.
+            if (data.poolId2 && !Find(data.poolId2))
+            {
+                LOG_WARN("module", "mod-affinity: {}'s second specialization affinity {} is gone from the pool, it shares the first again", player->GetName(), data.poolId2);
+                data.poolId2 = 0;
+                CharacterDatabase.Execute("UPDATE `character_affinity` SET `pool_id_2` = 0 WHERE `guid` = {}", player->GetGUID().GetCounter());
             }
 
             // An offer the pool no longer has (a retired entry): the reroll is given back.
@@ -531,24 +717,63 @@ namespace
 
             if (PoolEntry const* entry = Current(player))
             {
+                Split(player);
                 Apply(player, *entry);
                 SendState(player);
             }
             else
+            {
                 Discover(player);
+                if (Split(player))
+                    SendState(player);
+            }
         }
 
         void OnPlayerLevelChanged(Player* player, uint8 /*oldLevel*/) override
         {
             Discover(player);
+            if (Split(player))
+            {
+                SendState(player);
+                ChatHandler(player->GetSession()).SendSysMessage("You can now choose your affinity from a list, one for each specialization: click Affinity in your spellbook.");
+            }
         }
 
-        // A new rank of the boosted skill: the addon links and scans the rank actually cast.
+        // A new rank of the boosted skill: the addon links and scans the rank actually cast. A new
+        // skill of the pool at the choice level: the choice list marks it learned.
         void OnPlayerLearnSpell(Player* player, uint32 spellId) override
         {
             PoolEntry const* entry = Current(player);
-            if (entry && sSpellMgr->GetFirstSpellInChain(spellId) == sSpellMgr->GetFirstSpellInChain(entry->spellId))
+            if (!entry)
+                return;
+            uint32 first = sSpellMgr->GetFirstSpellInChain(spellId);
+            if (Covers(*entry, first))
                 SendToAddon(player, entry, "CUR");
+            else if (CanChoose(player))
+                for (PoolEntry const& candidate : pool)
+                    if (candidate.classId == player->getClass() && Covers(candidate, first))
+                    {
+                        SendState(player);
+                        break;
+                    }
+        }
+
+        // Dual spec: each specialization wears its own affinity once they were split.
+        void OnPlayerAfterSpecSlotChanged(Player* player, uint8 /*newSlot*/) override
+        {
+            AffinityData const& data = Data(player);
+            if (!data.poolId2)
+                return;
+            PoolEntry const* current = Current(player);
+            for (uint32 id : { data.poolId, data.poolId2 })
+                if (PoolEntry const* entry = Find(id))
+                    if (entry != current)
+                        Remove(player, *entry);
+            if (current)
+            {
+                Apply(player, *current);
+                SendToAddon(player, current, "CUR");
+            }
         }
 
         // Cheap insurance against anything that strips every aura.
@@ -565,7 +790,8 @@ namespace
 
         // The addon whispers itself "XorWoW\t<request>"; answered here and swallowed. "AFFINITY?"
         // asks for the state (login, UI reload); "AFFINITY!REROLL", "AFFINITY!TAKE" and
-        // "AFFINITY!KEEP" are the reroll buttons; "AFFINITY?INFO;<passive id>" looks up a chat link.
+        // "AFFINITY!KEEP" are the reroll buttons; "AFFINITY!CHOOSE;<pool id>" the choice list;
+        // "AFFINITY?INFO;<passive id>" looks up a chat link.
         bool OnPlayerCanUseChat(Player* player, uint32 type, uint32 lang, std::string& msg, Player* receiver) override
         {
             if (lang != LANG_ADDON || type != CHAT_MSG_WHISPER || receiver != player)
@@ -587,6 +813,11 @@ namespace
                 error = Take(player);
             else if (request == "AFFINITY!KEEP")
                 error = Keep(player);
+            else if (request.rfind("AFFINITY!CHOOSE;", 0) == 0)
+            {
+                Optional<uint32> poolId = Acore::StringTo<uint32>(request.substr(sizeof("AFFINITY!CHOOSE;") - 1));
+                error = poolId ? Choose(player, *poolId) : "no such affinity.";
+            }
             else
                 return true;
 
@@ -608,6 +839,7 @@ namespace
                 { "reroll", HandleReroll, SEC_PLAYER,     Console::No },
                 { "take",   HandleTake,   SEC_PLAYER,     Console::No },
                 { "keep",   HandleKeep,   SEC_PLAYER,     Console::No },
+                { "choose", HandleChoose, SEC_PLAYER,     Console::No },
                 { "force",  HandleForce,  SEC_GAMEMASTER, Console::No },
                 { "set",    HandleSet,    SEC_GAMEMASTER, Console::No },
                 { "reset",  HandleReset,  SEC_GAMEMASTER, Console::No },
@@ -635,7 +867,7 @@ namespace
 
         static std::string Describe(Player const* player, PoolEntry const& entry)
         {
-            return Acore::StringFormat("{} - {} ({})", SpellLink(KnownRank(player, entry.spellId)), entry.text, entry.id);
+            return Acore::StringFormat("{} - {} ({})", SpellLink(ShownRank(player, entry)), entry.text, entry.id);
         }
 
         static bool HandleShow(ChatHandler* handler, Optional<PlayerIdentifier> target)
@@ -646,7 +878,11 @@ namespace
 
             std::string who = player == handler->GetPlayer() ? "Your affinity" : Acore::StringFormat("{}'s affinity", player->GetName());
             if (PoolEntry const* entry = Current(player))
+            {
                 handler->PSendSysMessage("{}: {}", who, Describe(player, *entry));
+                if (PoolEntry const* other = OtherSpec(player))
+                    handler->PSendSysMessage("Other specialization: {}", Describe(player, *other));
+            }
             else
                 handler->PSendSysMessage("{}: none yet (discovered at level {}).", who, settings.GetConfigValue<uint32>(AffinityConfig::LEVEL));
             return true;
@@ -661,14 +897,14 @@ namespace
             {
                 if (PoolEntry const* offer = Offer(player))
                     handler->PSendSysMessage("Your reroll offers {}: \".affinity take\" to swap, \".affinity keep\" to keep {}.",
-                        SpellLink(KnownRank(player, offer->spellId)), SpellLink(KnownRank(player, current->spellId)));
+                        SpellLink(ShownRank(player, *offer)), SpellLink(ShownRank(player, *current)));
                 else if (!current)
                     handler->SendSysMessage("You have no affinity to reroll yet.");
                 else if (!RerollsLeft(player))
                     handler->SendSysMessage("You have no rerolls left.");
                 else
                     handler->PSendSysMessage("A reroll costs {} ({} left) and offers a different affinity; you then take it or keep {}. \".affinity reroll confirm\" to pay.",
-                        GoldText(NextRerollCost(player)), RerollsLeft(player), SpellLink(KnownRank(player, current->spellId)));
+                        GoldText(NextRerollCost(player)), RerollsLeft(player), SpellLink(ShownRank(player, *current)));
                 return true;
             }
 
@@ -680,7 +916,34 @@ namespace
             }
             PoolEntry const* offer = Offer(player);
             handler->PSendSysMessage("Your reroll offers {} - {}: \".affinity take\" to swap, \".affinity keep\" to keep {}.",
-                SpellLink(KnownRank(player, offer->spellId)), offer->text, SpellLink(KnownRank(player, current->spellId)));
+                SpellLink(ShownRank(player, *offer)), offer->text, SpellLink(ShownRank(player, *current)));
+            return true;
+        }
+
+        // ".affinity choose" lists the class's affinities, ".affinity choose <id>" takes one for the
+        // active specialization.
+        static bool HandleChoose(ChatHandler* handler, Optional<uint32> poolId)
+        {
+            Player* player = handler->GetPlayer();
+            if (!poolId)
+            {
+                if (!CanChoose(player))
+                {
+                    handler->PSendSysMessage("You choose your affinity from a list from level {}.", settings.GetConfigValue<uint32>(AffinityConfig::CHOICE_LEVEL));
+                    return true;
+                }
+                for (PoolEntry const& entry : pool)
+                    if (entry.weight && entry.classId == player->getClass())
+                        handler->PSendSysMessage("{}{}", Describe(player, entry), Knows(player, entry) ? "" : " - not learned yet");
+                handler->PSendSysMessage("\".affinity choose <id>\" sets it for your active specialization, for {}.", GoldText(ChoiceCost()));
+                return true;
+            }
+
+            std::string error = Choose(player, *poolId);
+            if (!error.empty())
+                handler->PSendSysMessage("Cannot choose: {}", error);
+            else if (PoolEntry const* entry = Current(player))
+                handler->PSendSysMessage("Your affinity is now {}", Describe(player, *entry));
             return true;
         }
 
@@ -740,7 +1003,10 @@ namespace
 
             if (PoolEntry const* entry = Current(player))
                 Remove(player, *entry);
+            if (PoolEntry const* other = OtherSpec(player))
+                Remove(player, *other);
             Data(player).poolId = 0;
+            Data(player).poolId2 = 0;
             CharacterDatabase.Execute("DELETE FROM `character_affinity` WHERE `guid` = {}", player->GetGUID().GetCounter());
             Data(player).rerolls = 0;
             Data(player).offerId = 0;
